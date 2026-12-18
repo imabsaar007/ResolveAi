@@ -1,0 +1,1 @@
+order_id,customer_id,created_at,order_status,total_minor,currency,line_id,product,quantity,unit_minor,payment_method,payment_status,payment_minor,shipment_status,expected_at,shipment_updated_at

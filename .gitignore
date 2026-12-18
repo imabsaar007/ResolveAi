@@ -1,0 +1,23 @@
+.env
+.env.local
+*.db
+*.sqlite*
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+playwright-report/
+test-results/
+qdrant_local/
+models/
+*.log
+
+# Phase 9: user data stays local, outside the distributed source tree.
+/olist-raw/
+/olist-batches/
+/historical-data/

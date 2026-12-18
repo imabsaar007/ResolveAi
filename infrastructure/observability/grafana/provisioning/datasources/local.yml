@@ -1,0 +1,9 @@
+apiVersion: 1
+datasources:
+  - name: ResolveAI Prometheus
+    type: prometheus
+    uid: resolveai-prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false

@@ -1,0 +1,2 @@
+SYNTHETIC STAFF-ONLY DEMO POLICY
+Escalation procedure: route suspected payment reconciliation discrepancies to the finance queue. A manager reviews the transaction before any remedial action. Never share internal incident notes with customers.

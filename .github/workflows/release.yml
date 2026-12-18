@@ -1,0 +1,26 @@
+name: Package verified source
+on:
+  workflow_run:
+    workflows: ["ResolveAI Local CI"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - run: |
+          git archive --format=zip --prefix=resolveai/ --output=ResolveAI-source.zip HEAD
+          sha256sum ResolveAI-source.zip > ResolveAI-source.zip.sha256
+          unzip -t ResolveAI-source.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-source
+          path: |
+            ResolveAI-source.zip
+            ResolveAI-source.zip.sha256

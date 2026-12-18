@@ -1,0 +1,110 @@
+name: resolveai
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-resolveai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-resolveai_local}
+      POSTGRES_DB: ${POSTGRES_DB:-resolveai}
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+  valkey:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server","--appendonly","yes"]
+    volumes: [valkey-data:/data]
+    healthcheck:
+      test: ["CMD","valkey-cli","ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-resolveai}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-resolveai_local}
+    volumes: [rabbitmq-data:/var/lib/rabbitmq]
+    healthcheck:
+      test: ["CMD","rabbitmq-diagnostics","-q","ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  qdrant:
+    image: qdrant/qdrant:v1.16.2
+    volumes: [qdrant-data:/qdrant/storage]
+    restart: unless-stopped
+  api:
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    build: ./apps/api
+    env_file: [.env]
+    environment: &queue_config
+      TASK_MODE: ${TASK_MODE:-celery}
+      BROKER_URL: ${BROKER_URL:-amqp://resolveai:resolveai_local@rabbitmq:5672//}
+      VALKEY_URL: ${VALKEY_URL:-redis://valkey:6379/0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+    restart: unless-stopped
+  worker:
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    build: ./apps/api
+    env_file: [.env]
+    environment: *queue_config
+    entrypoint: ["celery"]
+    command: ["-A","app.workers.celery_app:celery","worker","--loglevel=INFO","--concurrency=1","--prefetch-multiplier=1","-Q","resolveai.agent,resolveai.ingestion,resolveai.maintenance"]
+    depends_on:
+      api:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    restart: unless-stopped
+    stop_grace_period: 90s
+  beat:
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    build: ./apps/api
+    env_file: [.env]
+    environment: *queue_config
+    entrypoint: ["celery"]
+    command: ["-A","app.workers.celery_app:celery","beat","--loglevel=INFO","--schedule=/tmp/resolveai-celerybeat"]
+    depends_on:
+      api:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+  web:
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    build: ./apps/web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports: ["127.0.0.1:3000:3000"]
+    restart: unless-stopped
+volumes:
+  postgres-data:
+  valkey-data:
+  rabbitmq-data:
+  qdrant-data:

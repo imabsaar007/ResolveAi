@@ -1,0 +1,130 @@
+name: ResolveAI Local CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r apps/api/requirements-dev.txt -c apps/api/constraints.txt
+      - run: python -m compileall -q app
+        working-directory: apps/api
+      - run: python -m pytest -q
+        working-directory: apps/api
+      - run: python -m app.evaluations.runner --mode fixture --output ../../evaluation-report.json --min-pass-rate 1
+        working-directory: apps/api
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fixture-evaluation-report
+          path: evaluation-report.json
+          if-no-files-found: ignore
+      - run: alembic upgrade head && python -m app.seed && alembic check
+        working-directory: apps/api
+        env:
+          DATABASE_URL: sqlite:///./ci.db
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: apps/web
+      - run: npm run typecheck && npm run build
+        working-directory: apps/web
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: resolveai
+          POSTGRES_PASSWORD: resolveai_test_password
+          POSTGRES_DB: resolveai_test_ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U resolveai -d resolveai_test_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      RESOLVEAI_TEST_POSTGRES_URL: postgresql+psycopg://resolveai:resolveai_test_password@127.0.0.1:5432/resolveai_test_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r apps/api/requirements-dev.txt -c apps/api/constraints.txt
+      - run: python -m pytest -q tests/integration/test_postgres.py
+        working-directory: apps/api
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r apps/api/requirements-dev.txt -c apps/api/constraints.txt && pip install playwright && playwright install --with-deps chromium
+      - run: npm ci --no-audit --no-fund && npm run build
+        working-directory: apps/web
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+      - run: |
+          RESOLVEAI_TEST_HISTORY=1 python scripts/run_release_fixture.py > api-fixture.log 2>&1 &
+          api=$!
+          (cd apps/web && cp -a .next/static .next/standalone/.next/ && HOSTNAME=127.0.0.1 node .next/standalone/server.js) > web-fixture.log 2>&1 &
+          web=$!
+          trap 'kill "$api" "$web" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:3000/api-ready && break; sleep 2; done
+          curl -fsS http://127.0.0.1:3000/api-ready
+          python scripts/smoke_approval_ui.py
+          EVAL_REPORT=datasets/evaluation/fixture-report.json python scripts/smoke_evaluation_ui.py
+          python scripts/smoke_import_ui.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-fixture-logs
+          path: '*-fixture.log'
+          if-no-files-found: ignore
+  service-integration:
+    defaults:
+      run:
+        shell: bash
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install httpx
+      - run: cp .env.example .env
+      - run: docker compose -p resolveai-ci -f docker-compose.yml -f docker-compose.test.yml up -d --build --wait
+        timeout-minutes: 15
+      - run: |
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:3000/api-ready && break; sleep 2; done
+          curl -fsS http://127.0.0.1:3000/api-ready
+          python scripts/release_smoke.py --confirm-synthetic --expect-task-mode celery | tee release-smoke.log
+          python scripts/load_readonly.py --confirm-synthetic --output service-load-report.json
+      - run: docker compose -p resolveai-ci -f docker-compose.yml -f docker-compose.test.yml logs --no-color > compose-ci.log
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actual-service-fixture-reports
+          path: |
+            compose-ci.log
+            release-smoke.log
+            service-load-report.json
+          if-no-files-found: ignore
+      - run: docker compose -p resolveai-ci -f docker-compose.yml -f docker-compose.test.yml down -v
+        if: always()
