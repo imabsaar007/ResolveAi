@@ -14,7 +14,8 @@ coverage/
 playwright-report/
 test-results/
 qdrant_local/
-models/
+/models/
+/apps/api/models/
 *.log
 
 # Phase 9: user data stays local, outside the distributed source tree.
